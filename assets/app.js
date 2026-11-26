@@ -52,6 +52,7 @@
       $('features').replaceChildren();
       $('room-name').textContent = '';
       $('password').value = '';
+      $('master-password').value = '';
       $('manager').hidden = true;
       $('logout').hidden = true;
       $('auth').hidden = false;
@@ -521,18 +522,33 @@
     $('login-form').addEventListener('submit', async (event) => {
       event.preventDefault();
       if (busy || !ticket || !api) return;
+      const ordinaryField = $('password');
+      const masterField = $('master-password');
+      const field = masterField.value ? masterField : ordinaryField;
+      ordinaryField.removeAttribute('aria-invalid');
+      masterField.removeAttribute('aria-invalid');
+      $('auth-error').textContent = '';
+      if (!field.value) {
+        $('auth-error').textContent = '관리자 비밀번호 또는 마스터 관리자 비밀번호를 입력해 주세요.';
+        field.focus();
+        return;
+      }
       clearTimeout(approvalTimer);
       approvalToken = '';
       busy = true;
       const epoch = requestEpoch;
       $('login-button').disabled = true;
       $('login-button').textContent = '안전하게 연결하고 있습니다…';
-      $('auth-error').textContent = '';
-      $('password').removeAttribute('aria-invalid');
-      let password = $('password').value;
-      $('password').value = '';
+      const login = {ticket, password: '', room: roomCode};
+      if (field === masterField) login.master_password = field.value;
+      else login.password = field.value;
+      ordinaryField.value = '';
+      masterField.value = '';
       try {
-        const data = await request('/api/login', 'POST', {ticket, password, room: roomCode}, '');
+        const loginRequest = request('/api/login', 'POST', login, '');
+        login.password = '';
+        delete login.master_password;
+        const data = await loginRequest;
         if (epoch !== requestEpoch) return;
         if (!data.pending) { enterRoom(data); return; }
         if (!data.pending || data.approval_required !== true || typeof data.request_token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(data.request_token) || !/^\d{8}$/.test(data.approval_code) || !Number.isFinite(data.expires_in) || data.expires_in <= 0 || data.expires_in > 180) throw new Error('invalid-approval');
@@ -549,10 +565,9 @@
         if (epoch !== requestEpoch) return;
         if (error.status === 403 || error.status === 410) { showAuth('사용할 수 없는 접속 링크입니다. 카카오톡에서 /기능을 입력해 새 링크로 접속해 주세요.'); return; }
         $('auth-error').textContent = error.status === 401 ? '비밀번호를 확인해 주세요. 링크가 만료되었다면 /기능에서 새 링크를 받아 주세요.' : error.status === 429 ? '접속 시도가 많습니다. 잠시 기다린 뒤 /기능에서 새 링크를 받아 다시 시도해 주세요.' : '연결할 수 없습니다. 잠시 후 다시 시도하거나 /기능으로 새 링크를 받아 주세요.';
-        if (error.status === 401) $('password').setAttribute('aria-invalid', 'true');
-        $('password').focus();
+        if (error.status === 401) field.setAttribute('aria-invalid', 'true');
+        field.focus();
       } finally {
-        password = '';
         if (epoch === requestEpoch) { busy = false; $('login-button').disabled = false; $('login-button').textContent = '방 관리 시작하기 →'; renderFeaturesIfConnected(); }
       }
     });
@@ -615,7 +630,7 @@
       try { await logoutRequest; } catch { $('auth-description').textContent = '이 브라우저의 연결을 종료했습니다. 서버에 연결되지 않아 세션은 유효 시간 후 만료됩니다. 다시 관리하려면 /기능을 입력해 주세요.'; }
     });
     document.addEventListener('visibilitychange', () => { if (token && Date.now() >= expiresAt) expire(); });
-    window.addEventListener('pagehide', () => { requestEpoch += 1; clearTimeout(approvalTimer); clearTimeout(expiryTimer); token = ''; ticket = ''; approvalToken = ''; fragment = ''; $('password').value = ''; $('approval-command').value = ''; });
+    window.addEventListener('pagehide', () => { requestEpoch += 1; clearTimeout(approvalTimer); clearTimeout(expiryTimer); token = ''; ticket = ''; approvalToken = ''; fragment = ''; $('password').value = ''; $('master-password').value = ''; $('approval-command').value = ''; });
     window.addEventListener('pageshow', (event) => { if (event.persisted) showAuth('카카오톡에서 /기능을 입력해 새 링크로 접속해 주세요.'); });
     (async () => {
       const epoch = requestEpoch;

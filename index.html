@@ -9,8 +9,8 @@
   <title>SoraBot Manager · 방 기능 관리</title>
   <link rel="icon" href="assets/iris.svg" type="image/svg+xml">
   <link rel="stylesheet" href="assets/daisyui.css">
-  <link rel="stylesheet" href="assets/app.css?v=20261126">
-  <script src="assets/app.js?v=20261126"></script>
+  <link rel="stylesheet" href="assets/app.css?v=20261126-master">
+  <script src="assets/app.js?v=20261126-master"></script>
   <script src="assets/connection.js"></script>
 </head>
 <body>
@@ -34,7 +34,12 @@
         <p id="auth-description">카카오톡에서 /기능을 입력해 접속해 주세요.</p>
         <form id="login-form" hidden>
           <label class="field-label" for="password">관리자 비밀번호</label>
-          <div class="password-field"><input id="password" class="input" type="password" autocomplete="current-password" required maxlength="512" aria-describedby="auth-error"><button id="show-password" type="button" class="btn btn-ghost" aria-controls="password" aria-pressed="false">표시</button></div>
+          <div class="password-field"><input id="password" class="input" type="password" autocomplete="current-password" maxlength="512" aria-describedby="auth-error"><button id="show-password" type="button" class="btn btn-ghost" aria-controls="password" aria-pressed="false">표시</button></div>
+          <div class="master-login">
+            <label class="field-label" for="master-password">마스터 관리자 비밀번호</label>
+            <input id="master-password" class="input" type="password" autocomplete="off" maxlength="512" aria-describedby="master-login-help auth-error">
+            <p id="master-login-help">명령어 차단을 관리하려면 이 칸에만 입력하세요.</p>
+          </div>
           <p id="auth-error" class="field-error" role="alert"></p>
           <button id="login-button" class="btn btn-primary btn-block" type="submit">방 관리 시작하기 <span aria-hidden="true">→</span></button>
         </form>
