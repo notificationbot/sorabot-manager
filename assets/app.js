@@ -22,6 +22,9 @@
     let approvalTimer;
     let approvalToken = '';
     let approvalExpires = 0;
+    let banRows = null;
+    let banBusy = false;
+    const banSelection = new Set();
     const featureButtons = new Map();
     const node = (tag, className, text) => {
       const element = document.createElement(tag);
@@ -44,6 +47,7 @@
       expiresAt = 0;
       busy = false;
       uncertain = false;
+      resetCommandBans();
       featureButtons.clear();
       $('features').replaceChildren();
       $('room-name').textContent = '';
@@ -77,7 +81,10 @@
         limitKeys.add(limit.key);
       }
       if (data.slot_odds !== undefined && (!Array.isArray(data.slot_odds) || data.slot_odds.length !== 6 || data.slot_odds.some((value) => !Number.isInteger(value) || value < 0 || value > 100) || data.slot_odds.reduce((a, b) => a + b, 0) !== 100)) throw new Error('invalid-odds');
-      return {room: {id: data.room.id, name: data.room.name}, slot_odds: data.slot_odds ? [...data.slot_odds] : null, limits: data.limits.map((limit) => ({...limit})), features: data.features.map(({key, label, enabled, category: group, description}) => ({key, label, enabled, category: group || '기타', description})), revision: data.revision};
+      const rewards = data.game_rewards ?? [];
+      const supportedGames = new Set(['odd_even', 'slot', 'fishing', 'updown', 'minesweeper', 'lotto']);
+      if (!Array.isArray(rewards) || rewards.length > supportedGames.size || rewards.some((row) => !row || !supportedGames.delete(row.key) || typeof row.label !== 'string' || !Number.isInteger(row.percent) || row.percent < 10 || row.percent > 1000)) throw new Error('invalid-rewards');
+      return {room: {id: data.room.id, name: data.room.name}, slot_odds: data.slot_odds ? [...data.slot_odds] : null, limits: data.limits.map((limit) => ({...limit})), features: data.features.map(({key, label, enabled, category: group, description}) => ({key, label, enabled, category: group || '기타', description})), revision: data.revision, canManageCommandBans: data.can_manage_command_bans === true, rewards};
     }
     async function request(path, method = 'GET', body, bearer = token) {
       if (!api) throw new Error('unverified-connection');
@@ -193,6 +200,20 @@
         group.append(body);
         ordered.push(group);
       }
+      if ((!category || category === gameCategory) && filter === 'all') {
+        const rewards = state.rewards.filter((game) => !query || `${game.label} 보상 배율`.toLocaleLowerCase('ko').includes(query));
+        if (rewards.length) {
+          const group = node('section', 'card feature-group group-limits');
+          const body = node('div', 'card-body');
+          body.append(
+            node('h3', 'card-title group-title', '게임 보상 배율'),
+            node('p', 'limit-hint', '기존 지급액에 곱하는 값입니다. 1배는 기존 보상이며, 0.1~10배까지 설정할 수 있습니다.')
+          );
+          for (const game of rewards) body.append(makeRewardForm(game));
+          group.append(body);
+          ordered.push(group);
+        }
+      }
       $('features').replaceChildren(...ordered);
       $('empty').hidden = ordered.length !== 0;
       if (!state.features.length) { $('empty').querySelector('h3').textContent = '관리할 수 있는 기능이 없습니다'; $('empty').querySelector('p').textContent = '방에 제공되는 기능이 있는지 봇 운영자에게 확인해 주세요.'; }
@@ -235,6 +256,53 @@
         if (form.reportValidity()) saveOdds(inputs.map((input) => Number(input.value)));
       });
       return form;
+    }
+    function makeRewardForm(game) {
+      const form = node('form', 'limit-row');
+      const label = node('label', 'field-label', `${game.label} 보상 배율`);
+      const input = node('input', 'input limit-control');
+      input.id = `reward-${game.key}`;
+      label.htmlFor = input.id;
+      input.type = 'number';
+      input.inputMode = 'decimal';
+      input.min = '0.1';
+      input.max = '10';
+      input.step = '0.01';
+      input.required = true;
+      input.value = String(game.percent / 100);
+      const actions = node('div', 'limit-actions reward-actions');
+      const save = node('button', 'btn btn-outline limit-control', '저장');
+      save.type = 'submit';
+      save.setAttribute('aria-label', `${game.label} 보상 배율 저장`);
+      input.disabled = save.disabled = busy || uncertain;
+      actions.append(input, save);
+      form.append(label, actions);
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        if (input.reportValidity()) saveReward(game, Math.round(Number(input.value) * 100));
+      });
+      return form;
+    }
+    async function saveReward(game, percent) {
+      if (busy || uncertain || !token) return;
+      const epoch = requestEpoch;
+      lock(true);
+      showNotice(`${game.label} 보상 배율을 저장하고 있습니다…`, 'pending');
+      try {
+        const data = await request('/api/game-rewards', 'PATCH', {key: game.key, percent, revision: state.revision});
+        if (epoch !== requestEpoch) return;
+        applyState(data);
+        const timing = game.key === 'lotto' ? '다음 정산부터' : '다음 게임부터';
+        showNotice(`${game.label} 보상 ${percent / 100}배를 저장했습니다. ${timing} 적용됩니다.`);
+      } catch (error) {
+        if (epoch !== requestEpoch) return;
+        if ([401, 403].includes(error.status)) { expire(); return; }
+        if (error.status === 409) { lock(false); await refresh(true); return; }
+        uncertain = true;
+        showNotice('보상 배율의 저장 결과를 확인할 수 없습니다. 새로고침 후 다시 확인해 주세요.', 'error');
+      } finally {
+        if (epoch === requestEpoch) { lock(false); $(`reward-${game.key}`)?.focus({preventScroll: true}); }
+      }
     }
     async function saveOdds(weights) {
       if (busy || uncertain || !token) return;
@@ -280,11 +348,98 @@
     function applyState(data, focusKey) {
       state = validateState(data);
       uncertain = false;
+      if (state.canManageCommandBans) $('command-bans').hidden = false;
+      else resetCommandBans();
       $('room-name').textContent = state.room.name || '연결된 카카오톡 방';
       $('room-name').title = $('room-name').textContent;
       requestAnimationFrame(fitRoomName);
       renderCategories();
       renderFeatures(focusKey);
+    }
+    function resetCommandBans() {
+      banRows = null;
+      banBusy = false;
+      banSelection.clear();
+      $('command-bans').hidden = true;
+      $('command-bans').open = false;
+      $('ban-search').value = '';
+      $('ban-status').textContent = '';
+      $('ban-list').replaceChildren();
+      updateBanControls();
+    }
+    function updateBanControls() {
+      $('ban-refresh').disabled = banBusy;
+      $('ban-search').disabled = banBusy || banRows === null;
+      $('ban-release').disabled = banBusy || banSelection.size === 0;
+      $('ban-release').textContent = banSelection.size
+        ? `선택한 ${banSelection.size}명 차단 해제` : '선택한 사용자 차단 해제';
+      $('ban-list').setAttribute('aria-busy', String(banBusy));
+      for (const checkbox of $('ban-list').querySelectorAll('input')) {
+        checkbox.disabled = banBusy || checkbox.dataset.selectable !== 'true';
+      }
+    }
+    function renderCommandBans() {
+      const query = $('ban-search').value.replace(/\s+/g, '').toLocaleLowerCase('ko');
+      const filtered = (banRows || []).filter(({nickname}) => nickname.replace(/\s+/g, '').toLocaleLowerCase('ko').includes(query));
+      const labels = filtered.map(({key, nickname, detail, selectable}) => {
+        const label = node('label', 'ban-row');
+        const checkbox = node('input', 'checkbox');
+        checkbox.type = 'checkbox';
+        checkbox.dataset.selectable = String(selectable);
+        checkbox.checked = banSelection.has(key);
+        checkbox.addEventListener('change', () => {
+          if (checkbox.checked) banSelection.add(key);
+          else banSelection.delete(key);
+          updateBanControls();
+        });
+        const copy = node('span', 'ban-person');
+        copy.append(node('strong', '', nickname), node('span', 'ban-detail', detail));
+        label.append(checkbox, copy);
+        return label;
+      });
+      if (banRows && !labels.length) {
+        labels.push(node('p', 'ban-empty', banRows.length ? '일치하는 닉네임이 없습니다.' : '이 방에 차단된 사용자가 없습니다.'));
+      }
+      $('ban-list').replaceChildren(...labels);
+      updateBanControls();
+    }
+    async function updateCommandBans(keys = []) {
+      if (banBusy || !token || !state?.canManageCommandBans) return;
+      if (keys.length > 50) {
+        $('ban-status').textContent = '한 번에 50명까지 선택해 주세요.';
+        return;
+      }
+      const epoch = requestEpoch;
+      const releasing = keys.length > 0;
+      banBusy = true;
+      updateBanControls();
+      $('ban-status').textContent = releasing ? '선택한 사용자의 차단을 해제하는 중입니다…' : '차단 목록을 불러오는 중입니다…';
+      try {
+        const data = releasing
+          ? await request('/api/command-bans', 'PATCH', {keys})
+          : await request('/api/command-bans');
+        if (epoch !== requestEpoch || !state?.canManageCommandBans) return;
+        if (!Array.isArray(data.bans) || data.bans.some((entry) => !entry || !/^[a-f0-9]{32}$/.test(entry.key) || typeof entry.nickname !== 'string' || typeof entry.detail !== 'string' || typeof entry.selectable !== 'boolean') || data.removed !== keys.length) throw new Error('invalid-ban-list');
+        banRows = data.bans;
+        banSelection.clear();
+        renderCommandBans();
+        $('ban-status').textContent = releasing ? `${data.removed}명의 차단을 해제했습니다.` : '';
+        if (releasing) {
+          $('ban-status').tabIndex = -1;
+          $('ban-status').focus();
+        }
+      } catch (error) {
+        if (epoch !== requestEpoch) return;
+        if ([401, 403].includes(error.status)) { expire(); return; }
+        banRows = null;
+        banSelection.clear();
+        renderCommandBans();
+        $('ban-status').textContent = error.status === 409
+          ? '차단 목록이 바뀌었습니다. 목록을 새로고침한 뒤 다시 선택해 주세요.'
+          : '결과를 확인할 수 없습니다. 먼저 목록을 새로고침해 주세요.';
+      } finally {
+        if (epoch === requestEpoch) { banBusy = false; updateBanControls(); }
+      }
     }
     function fitRoomName() {
       const heading = $('room-name');
@@ -445,6 +600,10 @@
       $('show-password').setAttribute('aria-pressed', String(visible));
     });
     $('search').addEventListener('input', () => { if (state) renderFeatures(); });
+    $('command-bans').addEventListener('toggle', () => { if ($('command-bans').open && banRows === null) updateCommandBans(); });
+    $('ban-search').addEventListener('input', () => renderCommandBans());
+    $('ban-refresh').addEventListener('click', () => updateCommandBans());
+    $('ban-release').addEventListener('click', () => updateCommandBans([...banSelection]));
     $('state-filter').addEventListener('change', () => { if (state) renderFeatures(); });
     $('clear-filters').addEventListener('click', () => { category = ''; $('search').value = ''; $('state-filter').value = 'all'; if (state) { renderCategories(); renderFeatures(); } $('search').focus(); });
     $('refresh').addEventListener('click', () => refresh());
